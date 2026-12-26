@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DECLINED } from './approval/approvalGate.ts';
+import { DECLINED, expired } from './approval/approvalGate.ts';
 import type { ConversationApproval } from './approval/approvalGate.ts';
 import { createApprovalMemory } from './approval/approvalMemory.ts';
 import type { ApprovalAnswer, ApprovalMode, ApprovalRequest } from './approval/approvalPolicy.ts';
@@ -53,6 +53,7 @@ function approving(mode: ApprovalMode, answers: ApprovalAnswer[]) {
 
 const REFUND: ToolCall = { id: 'c1', name: 'refund_order', arguments: { order: 7 } };
 const calling = (...calls: ToolCall[]): ChatMessage => ({ role: 'assistant', content: '', toolCalls: calls });
+const says = (content: string): ChatMessage => ({ role: 'assistant', content });
 const QUESTION: ChatMessage[] = [{ role: 'system', content: 'You run a shop.' }, { role: 'user', content: 'Refund' }];
 const resultsOf = (added: ChatMessage[]) => added.flatMap((message) => (
   message.role === 'tool' ? [`${message.toolCallId}:${String(message.content)}`] : []));
@@ -124,6 +125,27 @@ test('a card left to expire is not shown again for the same call, and a changed 
   await runConversation({ session: played(replies), tools, messages: QUESTION, approval });
   assert.deepEqual(cards, ['c1', 'c3']);
   assert.deepEqual(ran, ['c3']);
+});
+
+// In Auto, a call that depends on what a tool read waits on the card Ask shows (#1045), so its answer is kept too.
+test('in Auto, a card the classifier handed to the visitor is not shown again once declined or expired', async () => {
+  const verdict: ChatMessage = says('{"allow":false,"ask":true,"reason":"The refund depends on the policy."}');
+  for (const [first, refusal] of [['decline', DECLINED], ['never', expired(5)]] as const) {
+    const { tools, ran } = shop();
+    const cards: string[] = [];
+    const approval: ConversationApproval = {
+      policy: { mode: 'auto', timeoutMs: 5 }, classifier: played([verdict, verdict]),
+      ask: async (request) => {
+        cards.push(request.call.id);
+        return cards.length > 1 ? 'approve' : first === 'never' ? new Promise<ApprovalAnswer>(() => undefined) : first;
+      },
+    };
+    const replies = [calling(REFUND), calling({ ...REFUND, id: 'c2' })];
+    const added = await runConversation({ session: played(replies), tools, messages: QUESTION, approval });
+    assert.deepEqual(cards, ['c1'], first);
+    assert.deepEqual(ran, [], first);
+    assert.deepEqual(contentsOf(added), [refusal, refusal], first);
+  }
 });
 
 test('the next question gets a new card for a call the visitor declined before', async () => {

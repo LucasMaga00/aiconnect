@@ -156,50 +156,49 @@ async function cardAnswer(context: GateContext, request: ApprovalRequest,
   }
 }
 
-async function askVisitor(context: GateContext, request: ApprovalRequest): Promise<string | null> {
-  const { approval, memory } = context;
-  const timeoutMs = approval.policy.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS;
-  const answer = await cardAnswer(context, request, timeoutMs);
-  if (answer === EXPIRED) {
-    approval.onUpdate?.(request.call, { status: 'expired' }, request.tool);
-    return expired(timeoutMs);
-  }
-  if (answer === 'decline') {
-    approval.onUpdate?.(request.call, { status: 'declined' }, request.tool);
-    return DECLINED;
-  }
-  if (answer === 'approveKind') {
-    memory.approvedKinds.add(request.call.name);
-  }
-  noteApproval(memory);
-  approval.onUpdate?.(request.call, { status: 'approved' }, request.tool);
-  return null;
-}
-
-// The classifier's verdict carried out. A call it hands to the visitor waits on the card Ask shows and counts as no
-// block, since the classifier found nothing against it.
-async function classify(context: GateContext, call: ToolCall, tool: ToolDefinition): Promise<string | null> {
-  const input = classifierInput(context.messages, context.offered, call, tool);
-  const verdict = await classifyCall(context.classifier, input, context.signal);
-  if (verdict.allow) {
-    noteApproval(context.memory);
-    return null;
-  }
-  if (verdict.ask) {
-    return askVisitor(context, { call, tool, reason: 'mode', fellBack: false, signal: context.signal });
-  }
-  noteBlock(context.memory);
-  context.approval.onUpdate?.(call, { status: 'blocked', reason: verdict.reason }, tool);
-  return blocked(verdict.reason);
-}
-
 // What the gate settles for a call: the content the model reads in place of its run, or the run, with the approval
 // token of a call the visitor's factor confirmed. `turnedDown` marks a card the visitor declined or let expire, and
 // not a factor that failed, since the visitor meant to approve that call.
 export type GateOutcome = { refusal: string; turnedDown?: true } | { approvalToken?: string };
 
 const RUN: GateOutcome = {};
-const outcomeOf = (refusal: string | null): GateOutcome => (refusal === null ? RUN : { refusal });
+
+async function askVisitor(context: GateContext, request: ApprovalRequest): Promise<GateOutcome> {
+  const { approval, memory } = context;
+  const timeoutMs = approval.policy.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS;
+  const answer = await cardAnswer(context, request, timeoutMs);
+  if (answer === EXPIRED) {
+    approval.onUpdate?.(request.call, { status: 'expired' }, request.tool);
+    return { refusal: expired(timeoutMs), turnedDown: true };
+  }
+  if (answer === 'decline') {
+    approval.onUpdate?.(request.call, { status: 'declined' }, request.tool);
+    return { refusal: DECLINED, turnedDown: true };
+  }
+  if (answer === 'approveKind') {
+    memory.approvedKinds.add(request.call.name);
+  }
+  noteApproval(memory);
+  approval.onUpdate?.(request.call, { status: 'approved' }, request.tool);
+  return RUN;
+}
+
+// The classifier's verdict carried out. A call it hands to the visitor waits on the card Ask shows and counts as no
+// block, since the classifier found nothing against it.
+async function classify(context: GateContext, call: ToolCall, tool: ToolDefinition): Promise<GateOutcome> {
+  const input = classifierInput(context.messages, context.offered, call, tool);
+  const verdict = await classifyCall(context.classifier, input, context.signal);
+  if (verdict.allow) {
+    noteApproval(context.memory);
+    return RUN;
+  }
+  if (verdict.ask) {
+    return askVisitor(context, { call, tool, reason: 'mode', fellBack: false, signal: context.signal });
+  }
+  noteBlock(context.memory);
+  context.approval.onUpdate?.(call, { status: 'blocked', reason: verdict.reason }, tool);
+  return { refusal: blocked(verdict.reason) };
+}
 
 // The site's check of the factor, within what is left of the card's delay: the token its server issued, or the
 // reason the call was declined. The signal the site receives aborts when the delay ends, so a passkey prompt left
@@ -323,12 +322,11 @@ export async function gateToolCall(context: GateContext, call: ToolCall, changes
     case 'deny':
       return { refusal: DENIED };
     case 'classify':
-      return outcomeOf(await classify(context, call, tool));
+      return classify(context, call, tool);
     case 'ask': {
       const reason = decision.reason === 'rule' || decision.reason === 'readOnlyClaim' ? decision.reason : 'mode';
       const fellBack = reason === 'mode' && memory.fellBack;
-      const refusal = await askVisitor(context, { call, tool, reason, fellBack, signal: context.signal });
-      return refusal === null ? RUN : { refusal, turnedDown: true };
+      return askVisitor(context, { call, tool, reason, fellBack, signal: context.signal });
     }
     case 'verify':
       return verifyVisitor(context, call, tool);

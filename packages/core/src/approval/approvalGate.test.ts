@@ -59,7 +59,7 @@ test('in Auto, a call that depends on a result the classifier cannot see runs on
 test('a visitor who declines that card runs nothing, and Auto does not count it as a block', async () => {
   const { context, cards, updates } = handedToVisitor('decline');
   for (let n = 0; n < 4; n += 1) {
-    assert.deepEqual(await gateToolCall(context, CALL), { refusal: DECLINED });
+    assert.deepEqual(await gateToolCall(context, CALL), { refusal: DECLINED, turnedDown: true });
   }
   assert.deepEqual(updates, ['o1:declined', 'o1:declined', 'o1:declined', 'o1:declined']);
   assert.deepEqual(cards.map((card) => card.fellBack), [false, false, false, false], 'the chat stays in Auto');
